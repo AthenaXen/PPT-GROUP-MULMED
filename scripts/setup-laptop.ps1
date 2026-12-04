@@ -58,6 +58,17 @@ Write-Host "[..] npm install (bisa beberapa menit, Electron ikut diunduh)..." -F
 npm.cmd install
 if ($LASTEXITCODE -ne 0) { throw "npm install gagal." }
 
+# Pastikan binary Electron benar-benar terunduh (kadang terputus saat npm install)
+$electronMarker = Join-Path $root 'node_modules\electron\path.txt'
+if (-not (Test-Path $electronMarker)) {
+  Write-Host "[..] Binary Electron belum terunduh, mengunduh ulang..." -ForegroundColor Yellow
+  node (Join-Path $root 'node_modules\electron\install.js')
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $electronMarker)) {
+    throw "Unduhan Electron gagal. Cek koneksi internet lalu jalankan script ini lagi."
+  }
+  Write-Host "[OK] Electron terunduh" -ForegroundColor Green
+}
+
 if ($Role -eq 'host') {
   Write-Host "[..] Mengunduh livekit-server.exe..." -ForegroundColor Yellow
   npm.cmd run setup:livekit
