@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+out/
+dist/
+release/
+*.tsbuildinfo
+
+# Local LiveKit server binary & runtime files (download via `npm run setup:livekit`)
+resources/bin/*.exe
+resources/bin/*.zip
+resources/bin/livekit-server*
+!resources/bin/.gitkeep
+
+# Local dev profiles & runtime data
+.dev-user-data/
+*.db
+*.sqlite
+*.sqlite3
+uploads/
+
+# Logs & OS files
+logs/
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Env & IDE
+.env
+.env.local
+.vscode/
+.idea/

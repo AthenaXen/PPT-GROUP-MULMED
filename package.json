@@ -1,0 +1,39 @@
+{
+  "name": "nuggas-hub",
+  "version": "0.1.0",
+  "description": "Nuggas Hub — LAN Discord-style presentation & communication hub for Windows",
+  "private": true,
+  "main": "./out/main/index.js",
+  "scripts": {
+    "setup:livekit": "node scripts/download-livekit.mjs",
+    "dev": "electron-vite dev",
+    "dev:client": "node scripts/dev-client.mjs",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+  },
+  "dependencies": {
+    "livekit-client": "^2.15.0",
+    "livekit-server-sdk": "^2.13.0",
+    "lucide-react": "^0.511.0",
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.2",
+    "zustand": "^5.0.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.8",
+    "@types/node": "^22.15.29",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.5",
+    "@types/ws": "^8.18.1",
+    "@vitejs/plugin-react": "^4.5.2",
+    "electron": "^36.3.2",
+    "electron-vite": "^3.1.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.8",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
