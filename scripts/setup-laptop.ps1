@@ -2,13 +2,6 @@
 # Usage (dari dalam folder project):
 #   powershell -ExecutionPolicy Bypass -File scripts\setup-laptop.ps1 -Role client
 #   powershell -ExecutionPolicy Bypass -File scripts\setup-laptop.ps1 -Role host
-#
-# Apa yang dilakukan:
-#   1. Install Node.js LTS & Git via winget (kalau belum ada)
-#   2. git pull (update kode terbaru)
-#   3. npm install
-#   4. Role host: download livekit-server.exe + buka port Firewall (minta UAC/Admin)
-#   5. Jalankan app (npm run dev)
 
 param(
   [ValidateSet('host', 'client')]
@@ -16,7 +9,7 @@ param(
   [switch]$NoLaunch
 )
 
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
@@ -56,17 +49,13 @@ if ($LASTEXITCODE -ne 0) { Write-Host "[!] git pull gagal/dilewati, lanjut denga
 
 Write-Host "[..] npm install (bisa beberapa menit, Electron ikut diunduh)..." -ForegroundColor Yellow
 npm.cmd install
-if ($LASTEXITCODE -ne 0) { throw "npm install gagal." }
+if ($LASTEXITCODE -ne 0) { throw "npm install gagal (exit=$LASTEXITCODE)." }
 
-# Pastikan binary Electron benar-benar terunduh (kadang terputus saat npm install)
-$electronMarker = Join-Path $root 'node_modules\electron\path.txt'
-if (-not (Test-Path $electronMarker)) {
-  Write-Host "[..] Binary Electron belum terunduh, mengunduh ulang..." -ForegroundColor Yellow
-  node (Join-Path $root 'node_modules\electron\install.js')
-  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $electronMarker)) {
-    throw "Unduhan Electron gagal. Cek koneksi internet lalu jalankan script ini lagi."
-  }
-  Write-Host "[OK] Electron terunduh" -ForegroundColor Green
+# Pastikan binary Electron & esbuild benar-benar terpasang (termasuk kalau npm memblokir install-scripts)
+Write-Host "[..] Memverifikasi binary Electron & esbuild..." -ForegroundColor Yellow
+node (Join-Path $root 'scripts\ensure-electron.mjs')
+if ($LASTEXITCODE -ne 0) {
+  throw "Unduhan Electron gagal. Lihat pesan ERROR di atas, cek koneksi internet, lalu jalankan script ini lagi."
 }
 
 if ($Role -eq 'host') {

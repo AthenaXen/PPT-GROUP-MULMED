@@ -4,6 +4,10 @@
   "description": "Nuggas Hub — LAN Discord-style presentation & communication hub for Windows",
   "private": true,
   "main": "./out/main/index.js",
+  "allowScripts": {
+    "electron@36.9.5": true,
+    "esbuild@0.25.12": true
+  },
   "scripts": {
     "setup:livekit": "node scripts/download-livekit.mjs",
     "dev": "electron-vite dev",
