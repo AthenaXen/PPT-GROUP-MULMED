@@ -13,7 +13,7 @@ Write-Host "=========================================" -ForegroundColor Blue
 Write-Host ""
 
 try {
-  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {}
 
 Write-Host "[1/3] Checking latest release from GitHub..." -ForegroundColor Cyan
@@ -37,7 +37,7 @@ $installerPath = Join-Path $env:TEMP $asset.name
 Write-Host "[2/3] Downloading $($asset.name) ($($release.tag_name))..." -ForegroundColor Cyan
 
 $ProgressPreference = 'SilentlyContinue'
-Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $installerPath -Headers @{ 'User-Agent' = 'NuggasHub-Installer' }
+Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $installerPath -UseBasicParsing -Headers @{ 'User-Agent' = 'NuggasHub-Installer' }
 $ProgressPreference = 'Continue'
 
 if (-not (Test-Path $installerPath)) {
@@ -61,7 +61,7 @@ Write-Host ""
 Write-Host "[OK] Nuggas Hub $($release.tag_name) installed successfully!" -ForegroundColor Green
 Write-Host "     Desktop shortcut created on your home screen." -ForegroundColor White
 
-if (Test-Path $installedExe) {
+if ((Test-Path $installedExe) -and -not (Get-Process -Name 'Nuggas Hub' -ErrorAction SilentlyContinue)) {
   Write-Host "     Launching Nuggas Hub..." -ForegroundColor Cyan
   Start-Process -FilePath $installedExe
 }
