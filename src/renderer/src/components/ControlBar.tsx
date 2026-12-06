@@ -38,58 +38,58 @@ export const ControlBar: React.FC = () => {
   const isInQueue = myQueueIndex >= 0
 
   return (
-    <div className="flex items-center justify-between gap-3 border-t border-[#2b2d31] bg-[#16171a] px-5 py-3">
-      {/* Left: Media controls */}
+    <div className="flex items-center justify-between gap-3 border-t border-[#1e3a5f]/70 bg-[#0f172a] px-4 py-2.5">
+      {/* Left: Mic, Cam, Deafen */}
       <div className="flex items-center gap-2">
         <button
           type="button"
           onClick={() => void hubController.toggleMic()}
-          className={`flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition ${
+          className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
             micEnabled
-              ? 'bg-[#2b2d31] text-white hover:bg-[#35373c]'
-              : 'bg-rose-500/20 text-rose-300 border border-rose-500/30 hover:bg-rose-500/30'
+              ? 'bg-blue-600 text-white hover:bg-blue-500'
+              : 'border border-[#1e3a5f] bg-[#162033] text-slate-400 hover:border-blue-500 hover:text-white'
           }`}
-          title={micEnabled ? 'Matikan Mikrofon' : 'Nyalakan Mikrofon'}
+          title={micEnabled ? 'Matikan Mic' : 'Nyalakan Mic'}
         >
-          {micEnabled ? <Mic className="h-4 w-4 text-emerald-400" /> : <MicOff className="h-4 w-4" />}
-          <span>{micEnabled ? 'Mic On' : 'Mic Off'}</span>
+          {micEnabled ? <Mic className="h-4 w-4 text-[#bef264]" /> : <MicOff className="h-4 w-4" />}
+          <span>{micEnabled ? 'Mic' : 'Muted'}</span>
         </button>
 
         <button
           type="button"
           onClick={() => void hubController.toggleCam()}
-          className={`flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition ${
+          className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
             camEnabled
-              ? 'bg-[#5865f2] text-white hover:bg-[#4752c4]'
-              : 'bg-[#2b2d31] text-[#b5bac1] hover:bg-[#35373c] hover:text-white'
+              ? 'bg-blue-600 text-white hover:bg-blue-500'
+              : 'border border-[#1e3a5f] bg-[#162033] text-slate-400 hover:border-blue-500 hover:text-white'
           }`}
           title={camEnabled ? 'Matikan Kamera' : 'Nyalakan Kamera'}
         >
-          {camEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
-          <span>{camEnabled ? 'Cam On' : 'Cam Off'}</span>
+          {camEnabled ? <Video className="h-4 w-4 text-[#bef264]" /> : <VideoOff className="h-4 w-4" />}
+          <span>Cam</span>
         </button>
 
         <button
           type="button"
           onClick={() => hubController.toggleDeafen()}
-          className={`flex items-center justify-center rounded-xl p-2.5 transition ${
+          className={`flex items-center justify-center rounded-xl p-2 transition ${
             deafened
-              ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30 hover:bg-rose-500/30'
-              : 'bg-[#2b2d31] text-[#b5bac1] hover:bg-[#35373c] hover:text-white'
+              ? 'border border-[#a3e635]/50 bg-[#a3e635]/15 text-[#bef264]'
+              : 'border border-[#1e3a5f] bg-[#162033] text-slate-400 hover:border-blue-500 hover:text-white'
           }`}
-          title={deafened ? 'Un-deafen (Aktifkan Suara)' : 'Deafen (Bisukan Semua Suara Masuk)'}
+          title={deafened ? 'Aktifkan Suara Masuk' : 'Bisukan Semua Suara Masuk'}
         >
           {deafened ? <HeadphoneOff className="h-4 w-4" /> : <Headphones className="h-4 w-4" />}
         </button>
       </div>
 
-      {/* Center: Smart Exclusive Presentation Button */}
-      <div className="flex items-center gap-2">
+      {/* Center: Main Presentation Action in Highlighter Green */}
+      <div className="flex items-center">
         {isMePresenting ? (
           <button
             type="button"
             onClick={() => void hubController.stopScreenShare()}
-            className="flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-xs font-bold text-white shadow-lg shadow-rose-600/20 hover:bg-rose-500 transition"
+            className="flex items-center gap-2 rounded-xl border-2 border-[#a3e635] bg-[#162033] px-5 py-2 text-xs font-bold text-[#bef264] hover:bg-[#a3e635] hover:text-[#090d16] transition"
           >
             <MonitorOff className="h-4 w-4" />
             Stop Presentasi
@@ -99,17 +99,16 @@ export const ControlBar: React.FC = () => {
             <button
               type="button"
               onClick={() => hubController.cancelPresenterRequest()}
-              className="flex items-center gap-2 rounded-xl border border-amber-500/50 bg-amber-500/15 px-4 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25 transition"
+              className="flex items-center gap-2 rounded-xl border border-[#a3e635]/60 bg-[#a3e635]/15 px-4 py-2 text-xs font-bold text-[#bef264] hover:bg-[#a3e635]/25 transition"
             >
               <XCircle className="h-4 w-4" />
-              Batalkan Pengajuan (Antrean #{myQueueIndex + 1})
+              Batal Antre (#{myQueueIndex + 1})
             </button>
           ) : (
             <button
               type="button"
               onClick={() => hubController.requestToPresent()}
-              className="flex items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-bold text-[#111214] shadow-lg shadow-amber-500/20 hover:bg-amber-400 transition"
-              title="Layar sedang dipakai. Ajukan giliran agar presenter saat ini menerima notifikasi."
+              className="flex items-center gap-2 rounded-xl bg-[#a3e635] px-5 py-2 text-xs font-bold text-[#090d16] shadow-md shadow-[#a3e635]/20 hover:bg-[#bef264] transition"
             >
               <Hand className="h-4 w-4" />
               Ajukan Presentasi
@@ -119,7 +118,7 @@ export const ControlBar: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowScreenPicker(true)}
-            className="flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-lg shadow-emerald-600/20 hover:bg-emerald-500 transition"
+            className="flex items-center gap-2 rounded-xl bg-[#a3e635] px-5 py-2 text-xs font-bold text-[#090d16] shadow-md shadow-[#a3e635]/20 hover:bg-[#bef264] transition"
           >
             <MonitorUp className="h-4 w-4" />
             Share Screen
@@ -132,12 +131,12 @@ export const ControlBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowStats(!showStats)}
-          className={`flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold transition ${
+          className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
             showStats
-              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-              : 'bg-[#2b2d31] text-[#b5bac1] hover:bg-[#35373c] hover:text-white'
+              ? 'border border-[#a3e635]/50 bg-[#a3e635]/15 text-[#bef264]'
+              : 'border border-[#1e3a5f] bg-[#162033] text-slate-400 hover:border-blue-500 hover:text-white'
           }`}
-          title="Toggle WebRTC LAN Stats"
+          title="WebRTC Stats"
         >
           <Activity className="h-4 w-4" />
           <span className="hidden sm:inline">Stats</span>
@@ -146,11 +145,11 @@ export const ControlBar: React.FC = () => {
         <button
           type="button"
           onClick={() => void hubController.leaveRoom(session.isHost)}
-          className="flex items-center gap-1.5 rounded-xl bg-[#2b2d31] px-3.5 py-2.5 text-xs font-semibold text-rose-300 hover:bg-rose-600 hover:text-white transition"
-          title={session.isHost ? 'Tutup Server & Keluar' : 'Keluar dari Room'}
+          className="flex items-center gap-1.5 rounded-xl border border-[#1e3a5f] bg-[#162033] px-3 py-2 text-xs font-semibold text-blue-200 hover:border-blue-400 hover:bg-blue-900/50 hover:text-white transition"
+          title={session.isHost ? 'Tutup Host & Keluar' : 'Keluar Room'}
         >
           <LogOut className="h-4 w-4" />
-          <span>{session.isHost ? 'Tutup Host' : 'Keluar'}</span>
+          <span>{session.isHost ? 'Tutup' : 'Keluar'}</span>
         </button>
       </div>
     </div>

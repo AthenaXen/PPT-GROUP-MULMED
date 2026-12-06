@@ -12,6 +12,7 @@
     width: 100%;
     margin: 0;
     padding: 0;
+    background-color: #090d16;
     font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Oxygen, Ubuntu, sans-serif;
   }
 
@@ -25,11 +26,11 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #3f4147;
+    background: #1e3a5f;
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #52555d;
+    background: #2563eb;
   }
 }

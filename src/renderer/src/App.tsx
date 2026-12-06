@@ -8,7 +8,7 @@ export const App: React.FC = () => {
   const session = useHubStore((s) => s.session)
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-[#111214] text-[#f2f3f5]">
+    <div className="h-screen w-screen overflow-hidden bg-[#090d16] text-[#f8fafc]">
       {session ? <Workspace /> : <Lobby />}
       <ToastStack />
     </div>

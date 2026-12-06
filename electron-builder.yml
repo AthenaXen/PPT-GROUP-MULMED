@@ -1,0 +1,36 @@
+appId: com.nuggashub.app
+productName: Nuggas Hub
+copyright: Copyright © 2026 Nuggas Hub
+directories:
+  buildResources: build
+  output: release
+files:
+  - '!**/.vscode/*'
+  - '!src/*'
+  - '!scripts/*'
+  - '!resources/bin/*'
+  - '!build/*'
+  - '!electron.vite.config.*'
+  - '!tsconfig*.json'
+  - '!PLAN.md'
+  - '!README.md'
+asar: true
+extraResources:
+  - from: resources/bin/livekit-server.exe
+    to: bin/livekit-server.exe
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: Nuggas-Hub-Setup-${version}.exe
+nsis:
+  oneClick: true
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: Nuggas Hub
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false

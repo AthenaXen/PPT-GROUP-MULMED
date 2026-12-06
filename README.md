@@ -1,65 +1,68 @@
 # Nuggas Hub
-<sub>Nuggas Hub — aplikasi presentasi & komunikasi lokal ala Discord</sub>
 
-> 💙 **这是一个个人项目,与我的印尼好朋友们(Indonesian friends)一起完成。**
-> <sub>Ini adalah project pribadi yang dikerjakan bersama sahabat dan teman-teman orang Indonesia.</sub>
+A lightweight, local-network (**WiFi / LAN**) Windows desktop app for multi-presenter sessions, high-clarity screen sharing with system audio, voice, webcam, and real-time chat — no internet required during meetings.
 
-**Nuggas Hub** 是一款运行在 Windows 上的类 Discord 桌面应用,完全在局域网(**WiFi / LAN**)内工作,无需互联网,专为**多人轮流演示(PPT)**而设计。
-<sub>Aplikasi desktop Windows ala Discord yang berjalan sepenuhnya di jaringan lokal (WiFi / LAN) tanpa internet, khusus untuk presentasi multi-presenter bergiliran.</sub>
+> A personal project built together with close friends in Indonesia.
 
 ---
 
-## ✨ 主要功能 
-<sub>Fitur Utama</sub>
+## Quick Install (Windows 10 / 11)
 
-- **主机 / 加入模式(Host & Join):** 一台电脑作为主机,自动启动控制服务器与 LiveKit SFU,其他电脑通过 IP / 房间码 / 二维码加入。
-  <sub>Satu PC jadi Host (Control Server + LiveKit SFU otomatis), PC lain Join lewat IP / kode / QR.</sub>
-- **独占式屏幕共享(含系统音频):** 同一时间**只允许 1 个演示者**共享屏幕。其他人需点击 **「申请演示(Ajukan Presentasi)」**,系统会实时通知当前演示者和所有人。
-  <sub>Maksimal 1 layar presentasi aktif (+ audio sistem). Presenter lain mengajukan giliran lewat tombol "Ajukan Presentasi" dengan notifikasi real-time.</sub>
-- **摄像头、语音与聊天:** 基于 WebRTC(LiveKit SFU)与本地 WebSocket,延迟低、画面清晰。
-  <sub>Webcam, voice, dan chat lokal dengan latensi rendah.</sub>
-- **实时统计面板(`getStats`):** 随时查看码率、帧率、分辨率、丢包、编码器与硬件加速状态。
-  <sub>Panel statistik real-time: bitrate, FPS, resolusi, packet loss, codec, encoder.</sub>
+Run this single line in **PowerShell** — no Node.js or Git required. It downloads the latest `.exe` installer from GitHub Releases, creates a **Desktop** and **Start Menu** shortcut, and launches **Nuggas Hub**:
+
+```powershell
+irm https://raw.githubusercontent.com/AthenaXen/PPT-GROUP-MULMED/main/scripts/install.ps1 | iex
+```
+
+You can also download `Nuggas-Hub-Setup-*.exe` directly from the [Releases](https://github.com/AthenaXen/PPT-GROUP-MULMED/releases) page.
 
 ---
 
-## 🗺️ 开发计划 
-<sub>Rencana Pengembangan</sub>
+## Key Features
 
-完整计划与各阶段进度请见 [`PLAN.md`](./PLAN.md)。
-<sub>Rencana lengkap dan status progres tiap fase ada di PLAN.md.</sub>
-
----
-
-## 🛠️ 开发环境搭建(Windows)
-<sub>Persiapan Development (Windows)</sub>
-
-1. 安装依赖 <sub>(install dependencies)</sub>:
-   ```powershell
-   npm install
-   ```
-2. 下载官方 `livekit-server.exe` 到 `resources/bin/` <sub>(unduh binary LiveKit)</sub>:
-   ```powershell
-   npm run setup:livekit
-   ```
-3. 在同一台电脑上启动开发模式(主机 + 客户端测试) <sub>(jalankan mode dev di 1 PC)</sub>:
-   ```powershell
-   npm run dev
-   ```
-   打开第二个实例,模拟第二位客户端 <sub>(buka instance ke-2 sebagai client kedua)</sub>:
-   ```powershell
-   npm run dev:client
-   ```
-4. *(可选 / opsional)* 跨电脑局域网测试前,在主机上以**管理员身份**开放 Windows 防火墙端口:
-   <sub>Sebelum tes lintas laptop di LAN, buka port Firewall Windows di PC Host (PowerShell as Administrator):</sub>
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts/setup-firewall.ps1
-   ```
+- **One-Click LAN Host & Join:** One PC acts as Host (automatically launching the bundled LiveKit SFU + local Control Server), while everyone else joins via LAN IP or QR code.
+- **Exclusive Active Screen Share (+ System Audio):** Only **one presenter** can share a screen at a time so LAN bandwidth stays sharp for slides and code.
+- **Request-to-Present Handover Queue:** Other participants click **Ajukan Presentasi** to notify the active presenter and room in real time. Once the current presenter stops sharing, the next person in queue is automatically given the stage.
+- **Voice, Webcam & Real-Time Chat:** Low-latency WebRTC media via LiveKit SFU plus resilient WebSocket chat with automatic reconnection and a 10-second WiFi-drop grace period.
+- **Live LAN Diagnostics (`getStats`) & Safe GPU Mode:** Inspect real-time bitrate, FPS, resolution, codec, packet loss, and toggle Safe GPU Mode for dual-GPU laptops.
 
 ---
 
-## 🤝 关于本项目
-<sub>Tentang Project Ini</sub>
+## Host Firewall Setup (LAN)
 
-这是一个**个人项目**,由我和几位**印度尼西亚的好朋友**一起边学边做,欢迎大家一起交流、提建议。
-<sub>Project pribadi yang kami kerjakan bareng sahabat-sahabat dari Indonesia sambil belajar. Saran dan masukan sangat diterima!</sub>
+On the **Host PC**, if other laptops on the same WiFi/LAN cannot connect, open the required local ports (TCP `7890, 7880, 7881` and UDP `7882`) by running PowerShell as **Administrator**:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/setup-firewall.ps1
+```
+
+Also make sure your Windows WiFi network profile is set to **Private** (and that your router does not enable AP/Client Isolation).
+
+---
+
+## Development Setup
+
+Requirements: **Node.js 22+ LTS** and **Git** on Windows.
+
+```powershell
+git clone https://github.com/AthenaXen/PPT-GROUP-MULMED.git
+cd PPT-GROUP-MULMED
+npm install
+npm run setup:livekit
+npm run dev
+```
+
+| Script | Description |
+|---|---|
+| `npm run setup:livekit` | Downloads the official Windows `livekit-server.exe` binary into `resources/bin/` |
+| `npm run dev` | Starts Electron + Vite dev server |
+| `npm run dev:client` | Launches a second isolated Electron window on the same PC for Host + Client testing |
+| `npm run typecheck` | Runs TypeScript checks for main, preload, and renderer |
+| `npm run build` | Builds production bundles into `out/` |
+| `npm run dist:win` | Packages the standalone Windows NSIS installer (`release/Nuggas-Hub-Setup-*.exe`) |
+
+---
+
+## Roadmap
+
+See [PLAN.md](./PLAN.md) for the full architecture, locked engineering decisions, and phase-by-phase progress.

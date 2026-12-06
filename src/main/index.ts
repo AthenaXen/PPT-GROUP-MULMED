@@ -139,13 +139,18 @@ function createWindow(): void {
   const instanceLabel = process.env.NUGGAS_INSTANCE_LABEL
   const title = instanceLabel ? `Nuggas Hub (${instanceLabel})` : 'Nuggas Hub'
 
+  const iconPath = existsSync(join(app.getAppPath(), 'build', 'icon.ico'))
+    ? join(app.getAppPath(), 'build', 'icon.ico')
+    : undefined
+
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 1024,
     minHeight: 680,
     title,
-    backgroundColor: '#111214',
+    icon: iconPath,
+    backgroundColor: '#090d16',
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),

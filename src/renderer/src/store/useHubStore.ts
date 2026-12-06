@@ -109,7 +109,7 @@ export const useHubStore = create<HubStoreState>((set) => ({
   camEnabled: false,
   deafened: false,
   isSharingScreen: false,
-  showStats: true, // Enabled by default in Fase 0 so LAN quality is always visible
+  showStats: false,
   showScreenPicker: false,
   showInviteModal: false,
   toasts: [],
