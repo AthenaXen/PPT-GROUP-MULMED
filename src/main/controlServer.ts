@@ -16,7 +16,8 @@ import {
   type ServerWsMessage
 } from '@shared/types'
 
-interface PendingSession {
+interface SessionRecord {
+  wsToken: string
   userId: string
   username: string
   isHost: boolean
@@ -25,7 +26,10 @@ interface PendingSession {
 
 interface ConnectedClient {
   ws: WebSocket
+  wsToken: string
   user: HubUser
+  isAlive: boolean
+  explicitLeave: boolean
 }
 
 export interface ControlServerStartConfig {
@@ -36,6 +40,7 @@ export interface ControlServerStartConfig {
   apiKey: string
   apiSecret: string
   password?: string
+  disconnectGraceMs?: number
 }
 
 const DEFAULT_CHANNELS: ChannelInfo[] = [
@@ -48,10 +53,14 @@ const DEFAULT_CHANNELS: ChannelInfo[] = [
   }
 ]
 
+const HEARTBEAT_INTERVAL_MS = 15_000
+const DEFAULT_DISCONNECT_GRACE_MS = 10_000
+
 export class ControlServer {
   private httpServer: http.Server | null = null
   private wss: WebSocketServer | null = null
   private roomService: RoomServiceClient | null = null
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
 
   private serverName = 'Nuggas Hub'
   private bindIp = '127.0.0.1'
@@ -61,10 +70,13 @@ export class ControlServer {
   private apiSecret = ''
   private password = ''
   private hostSecret = ''
+  private disconnectGraceMs = DEFAULT_DISCONNECT_GRACE_MS
 
   private channels: ChannelInfo[] = [...DEFAULT_CHANNELS]
-  private pendingSessions = new Map<string, PendingSession>()
+  private sessions = new Map<string, SessionRecord>()
   private clients = new Map<WebSocket, ConnectedClient>()
+  private usersById = new Map<string, HubUser>()
+  private disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private messages: ChatMessage[] = []
   private presenter: PresenterChannelState = {
     activePresenter: null,
@@ -98,6 +110,10 @@ export class ControlServer {
     }
   }
 
+  notifyErrorAll(message: string): void {
+    this.broadcast({ type: 'error', message })
+  }
+
   async start(config: ControlServerStartConfig): Promise<void> {
     await this.stop()
 
@@ -109,10 +125,13 @@ export class ControlServer {
     this.apiSecret = config.apiSecret
     this.password = (config.password ?? '').trim()
     this.hostSecret = crypto.randomBytes(16).toString('hex')
+    this.disconnectGraceMs = config.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS
 
     this.channels = [...DEFAULT_CHANNELS]
-    this.pendingSessions.clear()
+    this.sessions.clear()
     this.clients.clear()
+    this.usersById.clear()
+    this.clearAllDisconnectTimers()
     this.messages = [
       this.createSystemMessage(
         `Server "${this.serverName}" aktif di LAN (${this.bindIp}:${this.controlPort}). Aturan panggung: maksimal 1 layar presentasi aktif sekaligus.`
@@ -131,25 +150,41 @@ export class ControlServer {
     )
 
     const httpServer = http.createServer((req, res) => {
-      void this.handleHttpRequest(req, res)
+      void this.handleHttpRequest(req, res).catch((err) => {
+        console.error('[controlServer] Unhandled HTTP handler error:', err)
+        if (!res.headersSent) {
+          this.sendJson(res, 500, { error: 'Internal server error' })
+        }
+      })
     })
 
     const wss = new WebSocketServer({ server: httpServer, path: '/ws' })
     wss.on('connection', (ws) => this.handleWsConnection(ws))
+    wss.on('error', (err) => {
+      console.error('[controlServer] WebSocketServer error:', err)
+    })
 
     await new Promise<void>((resolve, reject) => {
       httpServer.once('error', reject)
       httpServer.listen(this.controlPort, '0.0.0.0', () => {
         httpServer.off('error', reject)
+        // Keep listening for runtime socket errors so Node never crashes with unhandled 'error'
+        httpServer.on('error', (err) => {
+          console.error('[controlServer] HTTP server runtime error:', err)
+        })
         resolve()
       })
     })
 
     this.httpServer = httpServer
     this.wss = wss
+    this.startHeartbeat()
   }
 
   async stop(): Promise<void> {
+    this.stopHeartbeat()
+    this.clearAllDisconnectTimers()
+
     if (!this.httpServer) return
 
     this.broadcast({
@@ -158,6 +193,7 @@ export class ControlServer {
     })
 
     for (const client of this.clients.values()) {
+      client.explicitLeave = true
       try {
         client.ws.close(1001, 'Server shutting down')
       } catch {
@@ -165,7 +201,8 @@ export class ControlServer {
       }
     }
     this.clients.clear()
-    this.pendingSessions.clear()
+    this.usersById.clear()
+    this.sessions.clear()
 
     const wss = this.wss
     const httpServer = this.httpServer
@@ -174,13 +211,55 @@ export class ControlServer {
     this.roomService = null
 
     await new Promise<void>((resolve) => {
-      wss?.close(() => {
-        httpServer.close(() => resolve())
-      })
-      if (!wss) {
-        httpServer.close(() => resolve())
+      const fallback = setTimeout(resolve, 1500)
+      const done = (): void => {
+        clearTimeout(fallback)
+        resolve()
+      }
+      if (wss) {
+        wss.close(() => httpServer.close(done))
+      } else {
+        httpServer.close(done)
       }
     })
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat()
+    this.heartbeatTimer = setInterval(() => {
+      for (const client of this.clients.values()) {
+        if (!client.isAlive) {
+          try {
+            client.ws.terminate()
+          } catch {
+            // ignore
+          }
+          continue
+        }
+        client.isAlive = false
+        try {
+          if (client.ws.readyState === WebSocket.OPEN) {
+            client.ws.ping()
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }, HEARTBEAT_INTERVAL_MS)
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+  }
+
+  private clearAllDisconnectTimers(): void {
+    for (const timer of this.disconnectTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.disconnectTimers.clear()
   }
 
   private getVoiceChannel(): ChannelInfo {
@@ -213,20 +292,34 @@ export class ControlServer {
   }
 
   private getUserList(): HubUser[] {
-    return Array.from(this.clients.values()).map((c) => c.user)
+    return Array.from(this.usersById.values())
   }
 
   private send(ws: WebSocket, payload: ServerWsMessage): void {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload))
+    if (ws.readyState !== WebSocket.OPEN) return
+    try {
+      ws.send(JSON.stringify(payload), (err) => {
+        if (err) {
+          console.warn('[controlServer] ws.send callback error:', err.message)
+        }
+      })
+    } catch (err) {
+      console.warn('[controlServer] ws.send threw:', err)
     }
   }
 
   private broadcast(payload: ServerWsMessage): void {
     const raw = JSON.stringify(payload)
     for (const client of this.clients.values()) {
-      if (client.ws.readyState === WebSocket.OPEN) {
-        client.ws.send(raw)
+      if (client.ws.readyState !== WebSocket.OPEN) continue
+      try {
+        client.ws.send(raw, (err) => {
+          if (err) {
+            console.warn('[controlServer] broadcast send error:', err.message)
+          }
+        })
+      } catch (err) {
+        console.warn('[controlServer] broadcast threw:', err)
       }
     }
   }
@@ -238,6 +331,7 @@ export class ControlServer {
   }
 
   private sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+    if (res.writableEnded) return
     this.setCors(res)
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
     res.end(JSON.stringify(body))
@@ -281,7 +375,7 @@ export class ControlServer {
       const info: ServerInfoResponse = {
         serverName: this.serverName,
         hasPassword: this.password.length > 0,
-        userCount: this.clients.size,
+        userCount: this.usersById.size,
         channels: this.channels,
         activePresenter: this.presenter.activePresenter
       }
@@ -326,18 +420,13 @@ export class ControlServer {
         const livekitToken = await token.toJwt()
         const wsToken = crypto.randomBytes(24).toString('hex')
 
-        this.pendingSessions.set(wsToken, {
+        this.sessions.set(wsToken, {
+          wsToken,
           userId,
           username,
           isHost,
           createdAt: Date.now()
         })
-
-        // Clean stale pending sessions older than 5 minutes
-        const cutoff = Date.now() - 5 * 60_000
-        for (const [k, s] of this.pendingSessions.entries()) {
-          if (s.createdAt < cutoff) this.pendingSessions.delete(k)
-        }
 
         const response: JoinResponsePayload = {
           userId,
@@ -361,10 +450,67 @@ export class ControlServer {
     this.sendJson(res, 404, { error: 'Not found' })
   }
 
+  private finalizeUserDeparture(userId: string, deleteSessionToken?: string): void {
+    const existingTimer = this.disconnectTimers.get(userId)
+    if (existingTimer) {
+      clearTimeout(existingTimer)
+      this.disconnectTimers.delete(userId)
+    }
+
+    if (deleteSessionToken) {
+      this.sessions.delete(deleteSessionToken)
+    }
+
+    const user = this.usersById.get(userId)
+    if (!user) return
+    this.usersById.delete(userId)
+
+    let presenterChanged = false
+
+    const prevQueueLen = this.presenter.queue.length
+    this.presenter.queue = this.presenter.queue.filter((item) => item.userId !== user.id)
+    if (this.presenter.queue.length !== prevQueueLen) {
+      presenterChanged = true
+    }
+
+    if (this.presenter.activePresenter?.userId === user.id) {
+      const prevName = this.presenter.activePresenter.username
+      this.presenter.activePresenter = null
+      presenterChanged = true
+      this.promoteNextPresenter(prevName)
+    } else if (this.presenter.nextUp?.userId === user.id) {
+      this.presenter.nextUp = null
+      presenterChanged = true
+      this.promoteNextPresenter()
+    }
+
+    this.broadcast({ type: 'users:update', users: this.getUserList() })
+    if (presenterChanged) {
+      this.broadcast({ type: 'presenter:state', presenter: this.presenter })
+    }
+    this.pushMessage(this.createSystemMessage(`${user.username} keluar dari server.`))
+  }
+
   private handleWsConnection(ws: WebSocket): void {
+    // CRITICAL: Always attach an error listener to every WebSocket so ECONNRESET never crashes Node/Host!
+    ws.on('error', (err) => {
+      console.warn('[controlServer] Client WebSocket error:', err.message)
+    })
+
+    ws.on('pong', () => {
+      const client = this.clients.get(ws)
+      if (client) {
+        client.isAlive = true
+      }
+    })
+
     const authTimeout = setTimeout(() => {
       if (!this.clients.has(ws)) {
-        ws.close(4001, 'Auth timeout')
+        try {
+          ws.close(4001, 'Auth timeout')
+        } catch {
+          // ignore
+        }
       }
     }, 8000)
 
@@ -377,25 +523,64 @@ export class ControlServer {
         return
       }
 
+      if (msg.type === 'ping') {
+        const client = this.clients.get(ws)
+        if (client) client.isAlive = true
+        this.send(ws, { type: 'pong', ts: msg.ts })
+        return
+      }
+
       if (msg.type === 'auth') {
         clearTimeout(authTimeout)
-        const pending = this.pendingSessions.get(msg.wsToken)
-        if (!pending) {
+        const session = this.sessions.get(msg.wsToken)
+        if (!session) {
           this.send(ws, { type: 'error', message: 'Token sesi tidak valid atau kedaluwarsa.' })
-          ws.close(4002, 'Invalid wsToken')
+          try {
+            ws.close(4002, 'Invalid wsToken')
+          } catch {
+            // ignore
+          }
           return
         }
-        this.pendingSessions.delete(msg.wsToken)
 
-        const user: HubUser = {
-          id: pending.userId,
-          username: pending.username,
-          isHost: pending.isHost,
+        // Cancel any pending disconnect grace timer for seamless WiFi auto-reconnect
+        const graceTimer = this.disconnectTimers.get(session.userId)
+        if (graceTimer) {
+          clearTimeout(graceTimer)
+          this.disconnectTimers.delete(session.userId)
+        }
+
+        // Close stale socket for same userId if any
+        for (const [oldWs, existing] of this.clients.entries()) {
+          if (existing.user.id === session.userId && oldWs !== ws) {
+            this.clients.delete(oldWs)
+            try {
+              oldWs.close(1000, 'Replaced by reconnected session')
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        const existingUser = this.usersById.get(session.userId)
+        const isResume = Boolean(existingUser)
+
+        const user: HubUser = existingUser ?? {
+          id: session.userId,
+          username: session.username,
+          isHost: session.isHost,
           joinedAt: Date.now(),
           voiceChannelId: this.getVoiceChannel().id
         }
 
-        this.clients.set(ws, { ws, user })
+        this.usersById.set(user.id, user)
+        this.clients.set(ws, {
+          ws,
+          wsToken: session.wsToken,
+          user,
+          isAlive: true,
+          explicitLeave: false
+        })
 
         this.send(ws, {
           type: 'snapshot',
@@ -406,12 +591,14 @@ export class ControlServer {
           presenter: this.presenter
         })
 
-        this.broadcast({ type: 'users:update', users: this.getUserList() })
-        this.pushMessage(
-          this.createSystemMessage(
-            `${user.username}${user.isHost ? ' (Host)' : ''} bergabung ke Nuggas Hub.`
+        if (!isResume) {
+          this.broadcast({ type: 'users:update', users: this.getUserList() })
+          this.pushMessage(
+            this.createSystemMessage(
+              `${user.username}${user.isHost ? ' (Host)' : ''} bergabung ke Nuggas Hub.`
+            )
           )
-        )
+        }
         return
       }
 
@@ -421,6 +608,7 @@ export class ControlServer {
         return
       }
 
+      client.isAlive = true
       this.handleAuthenticatedMessage(client, msg)
     })
 
@@ -430,33 +618,27 @@ export class ControlServer {
       if (!client) return
       this.clients.delete(ws)
 
-      const { user } = client
-      let presenterChanged = false
+      // Check if user already reconnected on a newer socket
+      const stillHasSocket = Array.from(this.clients.values()).some(
+        (c) => c.user.id === client.user.id
+      )
+      if (stillHasSocket) return
 
-      // Remove from presenter queue if waiting
-      const prevQueueLen = this.presenter.queue.length
-      this.presenter.queue = this.presenter.queue.filter((item) => item.userId !== user.id)
-      if (this.presenter.queue.length !== prevQueueLen) {
-        presenterChanged = true
+      if (client.explicitLeave || this.disconnectGraceMs <= 0) {
+        this.finalizeUserDeparture(client.user.id, client.explicitLeave ? client.wsToken : undefined)
+        return
       }
 
-      // If active presenter disconnected, automatically release lock & hand off to queue
-      if (this.presenter.activePresenter?.userId === user.id) {
-        const prevName = this.presenter.activePresenter.username
-        this.presenter.activePresenter = null
-        presenterChanged = true
-        this.promoteNextPresenter(prevName)
-      } else if (this.presenter.nextUp?.userId === user.id) {
-        this.presenter.nextUp = null
-        presenterChanged = true
-        this.promoteNextPresenter()
-      }
-
-      this.broadcast({ type: 'users:update', users: this.getUserList() })
-      if (presenterChanged) {
-        this.broadcast({ type: 'presenter:state', presenter: this.presenter })
-      }
-      this.pushMessage(this.createSystemMessage(`${user.username} keluar dari server.`))
+      // Grace period for transient WiFi drops before removing user / dropping presenter lock
+      const userId = client.user.id
+      const timer = setTimeout(() => {
+        this.disconnectTimers.delete(userId)
+        const reconnected = Array.from(this.clients.values()).some((c) => c.user.id === userId)
+        if (!reconnected) {
+          this.finalizeUserDeparture(userId)
+        }
+      }, this.disconnectGraceMs)
+      this.disconnectTimers.set(userId, timer)
     })
   }
 
@@ -493,6 +675,16 @@ export class ControlServer {
     const { user } = client
 
     switch (msg.type) {
+      case 'leave': {
+        client.explicitLeave = true
+        try {
+          client.ws.close(1000, 'Client left room')
+        } catch {
+          // ignore
+        }
+        break
+      }
+
       case 'chat:send': {
         const text = msg.text.trim().slice(0, 2000)
         if (!text) return
@@ -679,15 +871,11 @@ export class ControlServer {
     try {
       const participant = await this.roomService.getParticipant(voiceRoom, identity)
       for (const track of participant.tracks) {
-        // Screen share video / audio source names or VIDEO tracks with name 'screen'
         if (
-          track.name === 'screen' ||
-          track.name === 'screen_audio' ||
-          track.type === TrackType.VIDEO
+          (track.name === 'screen' || track.name === 'screen_audio') &&
+          (track.type === TrackType.VIDEO || track.type === TrackType.AUDIO)
         ) {
-          if (track.name === 'screen' || track.name === 'screen_audio') {
-            await this.roomService.mutePublishedTrack(voiceRoom, identity, track.sid, true)
-          }
+          await this.roomService.mutePublishedTrack(voiceRoom, identity, track.sid, true)
         }
       }
     } catch {

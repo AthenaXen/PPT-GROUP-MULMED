@@ -45,8 +45,9 @@ export async function joinControlServer(
 
 export interface ControlWsHandlers {
   onMessage: (msg: ServerWsMessage) => void
-  onOpen?: () => void
-  onClose?: (reason: string) => void
+  onOpen?: (isReconnect: boolean) => void
+  onReconnecting?: (attempt: number) => void
+  onClose?: (reason: string, willRetry: boolean) => void
 }
 
 interface PendingClaim {
@@ -54,28 +55,73 @@ interface PendingClaim {
   timer: ReturnType<typeof setTimeout>
 }
 
+const CLIENT_PING_INTERVAL_MS = 12_000
+const MAX_RECONNECT_ATTEMPTS = 12
+
 export class ControlWsClient {
   private ws: WebSocket | null = null
   private pendingClaims = new Map<string, PendingClaim>()
+  private pingTimer: ReturnType<typeof setInterval> | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private lastActivityAt = 0
+
+  private baseUrl = ''
+  private wsToken = ''
+  private handlers: ControlWsHandlers | null = null
+  private intentionalClose = false
+  private hasConnectedOnce = false
+  private reconnectAttempts = 0
 
   connect(baseUrl: string, wsToken: string, handlers: ControlWsHandlers): void {
-    this.disconnect()
+    this.disconnect(false)
+    this.baseUrl = baseUrl
+    this.wsToken = wsToken
+    this.handlers = handlers
+    this.intentionalClose = false
+    this.hasConnectedOnce = false
+    this.reconnectAttempts = 0
+    this.openSocket()
+  }
 
-    const wsUrl = baseUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:') + '/ws'
-    const ws = new WebSocket(wsUrl)
+  private openSocket(): void {
+    this.clearTimers()
+    if (this.intentionalClose || !this.baseUrl || !this.wsToken) return
+
+    const wsUrl = this.baseUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:') + '/ws'
+    let ws: WebSocket
+    try {
+      ws = new WebSocket(wsUrl)
+    } catch {
+      this.scheduleReconnect('Gagal membuat koneksi WebSocket')
+      return
+    }
     this.ws = ws
 
     ws.onopen = () => {
-      this.send({ type: 'auth', wsToken })
-      handlers.onOpen?.()
+      if (this.ws !== ws) return
+      const isReconnect = this.hasConnectedOnce
+      this.hasConnectedOnce = true
+      this.reconnectAttempts = 0
+      this.lastActivityAt = Date.now()
+      this.send({ type: 'auth', wsToken: this.wsToken })
+      this.startPingLoop()
+      this.handlers?.onOpen?.(isReconnect)
     }
 
     ws.onmessage = (event) => {
+      if (this.ws !== ws) return
+      this.lastActivityAt = Date.now()
       let msg: ServerWsMessage
       try {
         msg = JSON.parse(String(event.data)) as ServerWsMessage
       } catch {
         return
+      }
+
+      if (msg.type === 'pong') return
+
+      if (msg.type === 'server:shutdown') {
+        this.intentionalClose = true
       }
 
       if (msg.type === 'presenter:claim_result') {
@@ -87,29 +133,86 @@ export class ControlWsClient {
         }
       }
 
-      handlers.onMessage(msg)
+      this.handlers?.onMessage(msg)
     }
 
     ws.onclose = (ev) => {
+      if (this.ws !== ws) return
+      this.ws = null
+      this.stopPingLoop()
+
       for (const pending of this.pendingClaims.values()) {
         clearTimeout(pending.timer)
-        pending.resolve({ ok: false, error: 'Koneksi ke Host terputus.' })
+        pending.resolve({ ok: false, error: 'Koneksi ke Host terputus sementara.' })
       }
       this.pendingClaims.clear()
-      if (this.ws === ws) {
-        this.ws = null
-        handlers.onClose?.(ev.reason || 'Koneksi terputus')
+
+      const fatalCode = ev.code === 4002 || ev.code === 1001
+      const shouldRetry =
+        !this.intentionalClose && !fatalCode && this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS
+
+      this.handlers?.onClose?.(ev.reason || 'Koneksi terputus', shouldRetry)
+
+      if (shouldRetry) {
+        this.scheduleReconnect(ev.reason || 'Koneksi terputus')
       }
     }
 
     ws.onerror = () => {
-      // onclose handles cleanup
+      // onclose handles cleanup & reconnect
+    }
+  }
+
+  private startPingLoop(): void {
+    this.stopPingLoop()
+    this.pingTimer = setInterval(() => {
+      const ws = this.ws
+      if (!ws || ws.readyState !== WebSocket.OPEN) return
+      if (Date.now() - this.lastActivityAt > CLIENT_PING_INTERVAL_MS * 3) {
+        try {
+          ws.close(4000, 'Heartbeat timeout')
+        } catch {
+          // ignore
+        }
+        return
+      }
+      this.send({ type: 'ping', ts: Date.now() })
+    }, CLIENT_PING_INTERVAL_MS)
+  }
+
+  private stopPingLoop(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer)
+      this.pingTimer = null
+    }
+  }
+
+  private scheduleReconnect(_reason: string): void {
+    if (this.intentionalClose) return
+    this.reconnectAttempts += 1
+    const delayMs = Math.min(1000 * Math.pow(1.6, this.reconnectAttempts - 1), 6000)
+    this.handlers?.onReconnecting?.(this.reconnectAttempts)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      this.openSocket()
+    }, delayMs)
+  }
+
+  private clearTimers(): void {
+    this.stopPingLoop()
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
     }
   }
 
   send(msg: ClientWsMessage): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg))
+      try {
+        this.ws.send(JSON.stringify(msg))
+      } catch {
+        // ignore send errors on closing socket
+      }
     }
   }
 
@@ -162,7 +265,10 @@ export class ControlWsClient {
     this.send({ type: 'chat:send', channelId, text })
   }
 
-  disconnect(): void {
+  disconnect(sendLeave = true): void {
+    this.intentionalClose = true
+    this.clearTimers()
+
     const ws = this.ws
     this.ws = null
     for (const pending of this.pendingClaims.values()) {
@@ -170,8 +276,12 @@ export class ControlWsClient {
       pending.resolve({ ok: false, error: 'Disconnected' })
     }
     this.pendingClaims.clear()
+
     if (ws) {
       try {
+        if (sendLeave && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'leave' }))
+        }
         ws.close(1000, 'Client leaving')
       } catch {
         // ignore

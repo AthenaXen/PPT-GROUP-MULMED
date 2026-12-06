@@ -1,17 +1,22 @@
 import crypto from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   app,
   BrowserWindow,
+  crashReporter,
   desktopCapturer,
   ipcMain,
   powerSaveBlocker,
-  session
+  session,
+  shell
 } from 'electron'
 import QRCode from 'qrcode'
 import {
   DEFAULT_CONTROL_PORT,
   DEFAULT_LIVEKIT_PORT,
+  type AppSettings,
+  type DiagnosticsSnapshot,
   type HostStartOptions,
   type HostStatus,
   type PrepareScreenShareOptions,
@@ -20,6 +25,67 @@ import {
 import { listNetworkInterfaces } from './network'
 import { LiveKitManager } from './livekitManager'
 import { ControlServer } from './controlServer'
+import { logger } from './logger'
+
+// --- Settings persistence (read BEFORE app.whenReady so disableHardwareAcceleration works) ---
+function getSettingsPath(): string {
+  const dir = app.getPath('userData')
+  mkdirSync(dir, { recursive: true })
+  return join(dir, 'settings.json')
+}
+
+function loadSettings(): AppSettings {
+  try {
+    const file = getSettingsPath()
+    if (existsSync(file)) {
+      const parsed = JSON.parse(readFileSync(file, 'utf-8')) as Partial<AppSettings>
+      return { safeGpu: Boolean(parsed.safeGpu) }
+    }
+  } catch {
+    // ignore corrupt settings
+  }
+  return { safeGpu: false }
+}
+
+function saveSettings(next: AppSettings): void {
+  try {
+    writeFileSync(getSettingsPath(), JSON.stringify(next, null, 2), 'utf-8')
+  } catch (err) {
+    logger.error('settings', 'Failed to save settings', err)
+  }
+}
+
+app.setName('Nuggas Hub')
+
+// Enable local Crashpad minidumps (never uploaded externally)
+try {
+  crashReporter.start({
+    productName: 'Nuggas Hub',
+    submitURL: 'http://127.0.0.1/crash-disabled',
+    uploadToServer: false
+  })
+} catch (err) {
+  logger.warn('crashReporter', 'Failed to initialize local crashReporter', err)
+}
+
+const initialSettings = loadSettings()
+if (initialSettings.safeGpu || process.argv.includes('--safe-gpu')) {
+  app.disableHardwareAcceleration()
+  logger.info('main', 'Safe GPU mode enabled (hardware acceleration disabled)')
+}
+
+// Prevent transient socket / async errors from force-closing the entire Electron app
+process.on('uncaughtException', (err) => {
+  logger.fatal('main', 'Uncaught exception in main process', err)
+})
+
+process.on('unhandledRejection', (reason) => {
+  logger.error('main', 'Unhandled promise rejection in main process', reason)
+})
+
+app.on('child-process-gone', (_event, details) => {
+  logger.error('main', `Child process gone: type=${details.type} reason=${details.reason} exitCode=${details.exitCode}`, details)
+})
 
 const livekitManager = new LiveKitManager()
 const controlServer = new ControlServer()
@@ -27,6 +93,7 @@ const controlServer = new ControlServer()
 let mainWindow: BrowserWindow | null = null
 let powerSaveId: number | null = null
 let pendingScreenShare: PrepareScreenShareOptions | null = null
+let lastRendererReloadAt = 0
 
 function getHostStatus(error?: string): HostStatus {
   const meta = controlServer.getMeta()
@@ -60,11 +127,19 @@ function disablePowerSaveBlocker(): void {
   powerSaveId = null
 }
 
+function loadRendererContent(win: BrowserWindow): void {
+  if (process.env.ELECTRON_RENDERER_URL) {
+    void win.loadURL(process.env.ELECTRON_RENDERER_URL)
+  } else {
+    void win.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
 function createWindow(): void {
   const instanceLabel = process.env.NUGGAS_INSTANCE_LABEL
   const title = instanceLabel ? `Nuggas Hub (${instanceLabel})` : 'Nuggas Hub'
 
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 1024,
@@ -80,26 +155,55 @@ function createWindow(): void {
     }
   })
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
-  } else {
-    void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
-  }
+  mainWindow = win
+  loadRendererContent(win)
 
-  mainWindow.on('closed', () => {
-    mainWindow = null
+  // Recover gracefully if Chromium renderer process crashes instead of leaving a dead white window
+  win.webContents.on('render-process-gone', (_event, details) => {
+    logger.fatal(
+      'renderer',
+      `Renderer process gone: reason=${details.reason} exitCode=${details.exitCode}`,
+      details
+    )
+    if (details.reason === 'clean-exit') return
+    const now = Date.now()
+    if (!win.isDestroyed() && now - lastRendererReloadAt > 5000) {
+      lastRendererReloadAt = now
+      logger.warn('renderer', 'Auto-reloading renderer after crash...')
+      loadRendererContent(win)
+    }
+  })
+
+  win.webContents.on('unresponsive', () => {
+    logger.warn('renderer', 'Window became unresponsive')
+  })
+
+  win.webContents.on('responsive', () => {
+    logger.info('renderer', 'Window became responsive again')
+  })
+
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      mainWindow = null
+    }
   })
 }
 
 function registerDisplayMediaHandler(): void {
   session.defaultSession.setDisplayMediaRequestHandler(
-    async (_request, callback) => {
+    async (request, callback) => {
       try {
         const selection = pendingScreenShare
         pendingScreenShare = null
 
+        // Avoid enumerating all Windows DWM app windows when user chose a full screen
+        const types: Array<'screen' | 'window'> =
+          selection && selection.sourceId.startsWith('screen:') ? ['screen'] : ['screen', 'window']
+
         const sources = await desktopCapturer.getSources({
-          types: ['screen', 'window']
+          types,
+          thumbnailSize: { width: 1, height: 1 },
+          fetchWindowIcons: false
         })
 
         const chosen =
@@ -107,11 +211,15 @@ function registerDisplayMediaHandler(): void {
           sources[0]
 
         if (!chosen) {
+          logger.warn('screen', 'No capture source matched in setDisplayMediaRequestHandler')
           callback({})
           return
         }
 
-        if (selection?.includeSystemAudio) {
+        const wantAudio = Boolean(request.audioRequested && selection?.includeSystemAudio)
+        logger.info('screen', `Granting display media: id=${chosen.id} name="${chosen.name}" audio=${wantAudio}`)
+
+        if (wantAudio) {
           callback({
             video: chosen,
             audio: 'loopback'
@@ -122,7 +230,7 @@ function registerDisplayMediaHandler(): void {
           })
         }
       } catch (err) {
-        console.error('[main] setDisplayMediaRequestHandler error:', err)
+        logger.error('screen', 'setDisplayMediaRequestHandler failed', err)
         try {
           callback({})
         } catch {
@@ -138,7 +246,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('app:info', () => ({
     name: 'Nuggas Hub',
     version: app.getVersion(),
-    instanceLabel: process.env.NUGGAS_INSTANCE_LABEL || null
+    instanceLabel: process.env.NUGGAS_INSTANCE_LABEL || null,
+    safeGpu: loadSettings().safeGpu
   }))
 
   ipcMain.handle('network:list', () => listNetworkInterfaces())
@@ -146,6 +255,43 @@ function registerIpcHandlers(): void {
   ipcMain.handle('host:status', () => getHostStatus())
 
   ipcMain.handle('host:logs', () => livekitManager.getLogs())
+
+  ipcMain.handle('diagnostics:get', (): DiagnosticsSnapshot => ({
+    logFile: logger.getLogFile(),
+    crashDumpsDir: app.getPath('crashDumps'),
+    safeGpu: loadSettings().safeGpu,
+    lines: logger.readTail(120),
+    livekitLogs: livekitManager.getLogs().slice(-60)
+  }))
+
+  ipcMain.handle('diagnostics:openLogsFolder', async () => {
+    const dir = logger.getLogDir()
+    await shell.openPath(dir)
+    return dir
+  })
+
+  ipcMain.handle(
+    'diagnostics:logRendererError',
+    (_event, payload: { scope: string; message: string; stack?: string }) => {
+      logger.error(payload.scope || 'renderer', payload.message, payload.stack)
+      return true
+    }
+  )
+
+  ipcMain.handle('settings:get', (): AppSettings => loadSettings())
+
+  ipcMain.handle('settings:setSafeGpu', (_event, enabled: boolean): AppSettings => {
+    const next: AppSettings = { safeGpu: Boolean(enabled) }
+    saveSettings(next)
+    logger.info('settings', `Safe GPU mode set to ${next.safeGpu} (takes effect on relaunch)`)
+    return next
+  })
+
+  ipcMain.handle('app:relaunch', () => {
+    logger.info('main', 'Relaunching Nuggas Hub by user request')
+    app.relaunch()
+    app.exit(0)
+  })
 
   ipcMain.handle('host:start', async (_event, options: HostStartOptions): Promise<HostStatus> => {
     const apiKey = `NH${crypto.randomBytes(6).toString('hex')}`
@@ -158,7 +304,12 @@ function registerIpcHandlers(): void {
         bindIp: options.bindIp,
         apiKey,
         apiSecret,
-        port: livekitPort
+        port: livekitPort,
+        onUnexpectedExit: (code, signal) => {
+          controlServer.notifyErrorAll(
+            `LiveKit server berhenti tak terduga (code=${code}, signal=${signal}). Cek log diagnostik di Host.`
+          )
+        }
       })
 
       await controlServer.start({
@@ -172,8 +323,10 @@ function registerIpcHandlers(): void {
       })
 
       enablePowerSaveBlocker()
+      logger.info('host', `Host started: "${options.serverName}" @ ${options.bindIp}:${controlPort}`)
       return getHostStatus()
     } catch (err) {
+      logger.error('host', 'Failed to start Host', err)
       await controlServer.stop()
       await livekitManager.stop()
       disablePowerSaveBlocker()
@@ -183,6 +336,7 @@ function registerIpcHandlers(): void {
   })
 
   ipcMain.handle('host:stop', async (): Promise<HostStatus> => {
+    logger.info('host', 'Stopping Host by user request')
     await controlServer.stop()
     await livekitManager.stop()
     disablePowerSaveBlocker()
@@ -190,20 +344,25 @@ function registerIpcHandlers(): void {
   })
 
   ipcMain.handle('screen:sources', async (): Promise<ScreenSourceItem[]> => {
-    const sources = await desktopCapturer.getSources({
-      types: ['screen', 'window'],
-      thumbnailSize: { width: 320, height: 180 },
-      fetchWindowIcons: true
-    })
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 320, height: 180 },
+        fetchWindowIcons: true
+      })
 
-    return sources.map((source) => ({
-      id: source.id,
-      name: source.name,
-      kind: source.id.startsWith('screen:') ? 'screen' : 'window',
-      thumbnailDataUrl: source.thumbnail.toDataURL(),
-      appIconDataUrl:
-        source.appIcon && !source.appIcon.isEmpty() ? source.appIcon.toDataURL() : undefined
-    }))
+      return sources.map((source) => ({
+        id: source.id,
+        name: source.name,
+        kind: source.id.startsWith('screen:') ? 'screen' : 'window',
+        thumbnailDataUrl: source.thumbnail.toDataURL(),
+        appIconDataUrl:
+          source.appIcon && !source.appIcon.isEmpty() ? source.appIcon.toDataURL() : undefined
+      }))
+    } catch (err) {
+      logger.error('screen', 'desktopCapturer.getSources failed', err)
+      return []
+    }
   })
 
   ipcMain.handle('screen:prepare', (_event, options: PrepareScreenShareOptions) => {
@@ -220,9 +379,8 @@ function registerIpcHandlers(): void {
   })
 }
 
-app.setName('Nuggas Hub')
-
 app.whenReady().then(() => {
+  logger.info('main', `Nuggas Hub v${app.getVersion()} started (Electron ${process.versions.electron}, Chrome ${process.versions.chrome})`)
   registerDisplayMediaHandler()
   registerIpcHandlers()
   createWindow()
@@ -240,6 +398,7 @@ app.on('before-quit', (event) => {
   if (controlServer.isRunning() || livekitManager.isRunning()) {
     event.preventDefault()
     isShuttingDown = true
+    logger.info('main', 'Clean shutdown: stopping ControlServer and LiveKitManager...')
     Promise.allSettled([controlServer.stop(), livekitManager.stop()]).finally(() => {
       disablePowerSaveBlocker()
       app.quit()

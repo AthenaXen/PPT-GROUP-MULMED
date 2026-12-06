@@ -10,22 +10,38 @@ import {
 
 const controlWs = new ControlWsClient()
 const livekitService = new LiveKitService()
-let statsTimer: ReturnType<typeof setInterval> | null = null
+let statsTimer: ReturnType<typeof setTimeout> | null = null
+let statsLoopActive = false
 
-function startStatsPolling(): void {
-  stopStatsPolling()
-  statsTimer = setInterval(() => {
-    void livekitService.collectStats().then((snapshot) => {
-      if (snapshot) {
-        useHubStore.getState().setStats(snapshot)
-      }
-    })
+function scheduleNextStatsPoll(): void {
+  if (!statsLoopActive) return
+  statsTimer = setTimeout(() => {
+    void livekitService
+      .collectStats()
+      .then((snapshot) => {
+        if (statsLoopActive && snapshot) {
+          useHubStore.getState().setStats(snapshot)
+        }
+      })
+      .catch(() => {
+        // never break stats loop
+      })
+      .finally(() => {
+        scheduleNextStatsPoll()
+      })
   }, 1000)
 }
 
+function startStatsPolling(): void {
+  stopStatsPolling()
+  statsLoopActive = true
+  scheduleNextStatsPoll()
+}
+
 function stopStatsPolling(): void {
+  statsLoopActive = false
   if (statsTimer) {
-    clearInterval(statsTimer)
+    clearTimeout(statsTimer)
     statsTimer = null
   }
 }
@@ -86,15 +102,32 @@ export const hubController = {
       hasPassword: Boolean(params.hasPassword || params.password)
     })
 
-    // Connect WebSocket control plane
+    // Connect WebSocket control plane with automatic reconnect
     controlWs.connect(baseUrl, joinRes.wsToken, {
-      onOpen: () => {
-        useHubStore.getState().setWsConnected(true)
+      onOpen: (isReconnect) => {
+        const s = useHubStore.getState()
+        s.setWsConnected(true)
+        if (isReconnect) {
+          s.pushToast({
+            kind: 'turn',
+            title: 'Koneksi ke Host tersambung kembali',
+            description: 'Sesi chat & kendali presentasi pulih otomatis.'
+          })
+        }
       },
-      onClose: (reason) => {
+      onReconnecting: (attempt) => {
+        if (attempt === 1) {
+          useHubStore.getState().pushToast({
+            kind: 'info',
+            title: 'WiFi kedip — menyambung ulang ke Host...',
+            description: 'Aplikasi tetap di dalam room dan mencoba reconnect otomatis.'
+          })
+        }
+      },
+      onClose: (reason, willRetry) => {
         const current = useHubStore.getState()
         current.setWsConnected(false)
-        if (current.session) {
+        if (current.session && !willRetry) {
           current.pushToast({
             kind: 'error',
             title: 'Koneksi ke Host terputus',
@@ -206,8 +239,49 @@ export const hubController = {
 
     // Connect LiveKit SFU media plane
     try {
-      await livekitService.connect(joinRes.livekitUrl, joinRes.livekitToken, (snapshot) => {
-        useHubStore.getState().setMediaView(snapshot)
+      await livekitService.connect(joinRes.livekitUrl, joinRes.livekitToken, {
+        onChange: (snapshot) => {
+          useHubStore.getState().setMediaView(snapshot)
+        },
+        onReconnecting: () => {
+          useHubStore.getState().pushToast({
+            kind: 'info',
+            title: 'Menyambung ulang media (LiveKit)...',
+            description: 'Jaringan LAN/WiFi sempat tidak stabil.'
+          })
+        },
+        onReconnected: () => {
+          useHubStore.getState().pushToast({
+            kind: 'turn',
+            title: 'Media (LiveKit) tersambung kembali'
+          })
+        },
+        onDisconnected: (reason) => {
+          const current = useHubStore.getState()
+          if (current.session) {
+            void window.nuggas.logRendererError({
+              scope: 'livekit',
+              message: `LiveKit disconnected unexpectedly: reason=${String(reason)}`
+            })
+            current.pushToast({
+              kind: 'error',
+              title: 'Koneksi media LiveKit terputus',
+              description: `Alasan: ${String(reason ?? 'network')}. Cek jaringan LAN atau gabung ulang.`
+            })
+          }
+        },
+        onMediaError: (err) => {
+          void window.nuggas.logRendererError({
+            scope: 'livekit-media',
+            message: err.message,
+            stack: err.stack
+          })
+          useHubStore.getState().pushToast({
+            kind: 'error',
+            title: 'Error perangkat media',
+            description: err.message
+          })
+        }
       })
       startStatsPolling()
     } catch (err) {
@@ -228,7 +302,7 @@ export const hubController = {
       controlWs.releasePresenter()
     }
     await livekitService.disconnect()
-    controlWs.disconnect()
+    controlWs.disconnect(true)
     s.resetRoomState()
 
     if (stopHostServer) {
@@ -292,7 +366,7 @@ export const hubController = {
 
     // 2. Capture & publish via Electron displayMedia + LiveKit
     try {
-      await livekitService.startScreenShare({
+      const result = await livekitService.startScreenShare({
         sourceId: options.sourceId,
         includeSystemAudio: options.includeSystemAudio,
         preset: options.preset,
@@ -303,11 +377,23 @@ export const hubController = {
       })
       s.setIsSharingScreen(true)
       s.setShowScreenPicker(false)
+      if (options.includeSystemAudio && !result.hasSystemAudio) {
+        s.pushToast({
+          kind: 'info',
+          title: 'Share screen berjalan tanpa Audio Sistem',
+          description: 'Audio loopback tidak tersedia pada sumber ini, video tetap berjalan.'
+        })
+      }
       return true
     } catch (err) {
       // Release lock immediately if capture failed or was canceled
       controlWs.releasePresenter()
       s.setIsSharingScreen(false)
+      void window.nuggas.logRendererError({
+        scope: 'screen-share',
+        message: err instanceof Error ? err.message : String(err),
+        stack: err instanceof Error ? err.stack : undefined
+      })
       s.pushToast({
         kind: 'error',
         title: 'Gagal memulai Share Screen',

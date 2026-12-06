@@ -8,6 +8,7 @@ import {
   Radio,
   RefreshCw,
   Server,
+  ShieldCheck,
   Users,
   Wifi
 } from 'lucide-react'
@@ -19,10 +20,13 @@ import {
 } from '@shared/types'
 import { fetchServerInfo, normalizeBaseUrl } from '../services/controlClient'
 import { hubController } from '../services/hubController'
+import { DiagnosticsModal } from './DiagnosticsModal'
 
 export const Lobby: React.FC = () => {
   const [mode, setMode] = useState<'host' | 'join'>('host')
   const [instanceLabel, setInstanceLabel] = useState<string | null>(null)
+  const [safeGpuActive, setSafeGpuActive] = useState(false)
+  const [showDiagnostics, setShowDiagnostics] = useState(false)
   const [interfaces, setInterfaces] = useState<NetworkInterfaceInfo[]>([])
   const [hostStatus, setHostStatus] = useState<HostStatus | null>(null)
 
@@ -49,6 +53,7 @@ export const Lobby: React.FC = () => {
       window.nuggas.getHostStatus()
     ])
     setInstanceLabel(appInfo.instanceLabel)
+    setSafeGpuActive(appInfo.safeGpu)
     if (appInfo.instanceLabel) {
       setMode('join')
       setJoinUsername(`Client-${appInfo.instanceLabel.replace(/[^a-zA-Z0-9]/g, '')}`)
@@ -153,20 +158,36 @@ export const Lobby: React.FC = () => {
                       Dev: {instanceLabel}
                     </span>
                   )}
+                  {safeGpuActive && (
+                    <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                      Safe GPU
+                    </span>
+                  )}
                 </div>
                 <p className="mt-0.5 text-sm text-[#949ba4]">
                   Hub Presentasi Multi-Presenter & Voice Lokal via WiFi / LAN
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void loadSystemInfo()}
-              className="rounded-lg border border-[#35373c] bg-[#2b2d31] p-2 text-[#b5bac1] hover:bg-[#35373c] hover:text-white transition"
-              title="Refresh network interfaces"
-            >
-              <RefreshCw className="h-4 w-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDiagnostics(true)}
+                className="flex items-center gap-1.5 rounded-lg border border-[#35373c] bg-[#2b2d31] px-2.5 py-2 text-xs font-semibold text-[#dbdee1] hover:bg-[#35373c] hover:text-white transition"
+                title="Diagnostik, Crash Log & Mode Grafis Aman"
+              >
+                <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                <span>Log / Safe GPU</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadSystemInfo()}
+                className="rounded-lg border border-[#35373c] bg-[#2b2d31] p-2 text-[#b5bac1] hover:bg-[#35373c] hover:text-white transition"
+                title="Refresh network interfaces"
+              >
+                <RefreshCw className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -399,6 +420,7 @@ export const Lobby: React.FC = () => {
           )}
         </div>
       </div>
+      {showDiagnostics && <DiagnosticsModal onClose={() => setShowDiagnostics(false)} />}
     </div>
   )
 }

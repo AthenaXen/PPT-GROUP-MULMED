@@ -13,9 +13,17 @@ const VideoTrackPlayer: React.FC<{
   useEffect(() => {
     const el = videoRef.current
     if (!el) return
-    track.attach(el)
+    try {
+      track.attach(el)
+    } catch {
+      // ignore if track ended during render
+    }
     return () => {
-      track.detach(el)
+      try {
+        track.detach(el)
+      } catch {
+        // ignore
+      }
     }
   }, [track])
 
@@ -31,9 +39,17 @@ const RemoteAudioPlayer: React.FC<{
   useEffect(() => {
     const el = audioRef.current
     if (!el) return
-    track.attach(el)
+    try {
+      track.attach(el)
+    } catch {
+      // ignore if track ended during render
+    }
     return () => {
-      track.detach(el)
+      try {
+        track.detach(el)
+      } catch {
+        // ignore
+      }
     }
   }, [track])
 

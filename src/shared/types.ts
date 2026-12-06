@@ -189,8 +189,22 @@ export interface JoinResponsePayload {
   channels: ChannelInfo[]
 }
 
+export interface DiagnosticsSnapshot {
+  logFile: string
+  crashDumpsDir: string
+  safeGpu: boolean
+  lines: string[]
+  livekitLogs: string[]
+}
+
+export interface AppSettings {
+  safeGpu: boolean
+}
+
 export type ClientWsMessage =
   | { type: 'auth'; wsToken: string }
+  | { type: 'ping'; ts: number }
+  | { type: 'leave' }
   | { type: 'chat:send'; channelId: string; text: string }
   | { type: 'voice:state'; voiceChannelId: string | null }
   | {
@@ -214,6 +228,7 @@ export type ServerWsMessage =
       messages: ChatMessage[]
       presenter: PresenterChannelState
     }
+  | { type: 'pong'; ts: number }
   | { type: 'users:update'; users: HubUser[] }
   | { type: 'chat:new'; message: ChatMessage }
   | { type: 'presenter:state'; presenter: PresenterChannelState }

@@ -7,6 +7,7 @@ import {
   DEFAULT_LIVEKIT_TCP_PORT,
   DEFAULT_LIVEKIT_UDP_PORT
 } from '@shared/types'
+import { logger } from './logger'
 
 export interface LiveKitStartConfig {
   bindIp: string
@@ -15,12 +16,14 @@ export interface LiveKitStartConfig {
   port?: number
   tcpPort?: number
   udpPort?: number
+  onUnexpectedExit?: (code: number | null, signal: NodeJS.Signals | null) => void
 }
 
 export class LiveKitManager {
   private proc: ChildProcess | null = null
   private logs: string[] = []
   private currentPort = DEFAULT_LIVEKIT_PORT
+  private stopping = false
 
   getBinaryPath(): string {
     const devPath = join(app.getAppPath(), 'resources', 'bin', 'livekit-server.exe')
@@ -46,8 +49,8 @@ export class LiveKitManager {
     const trimmed = line.trim()
     if (!trimmed) return
     this.logs.push(trimmed)
-    if (this.logs.length > 150) {
-      this.logs.splice(0, this.logs.length - 150)
+    if (this.logs.length > 200) {
+      this.logs.splice(0, this.logs.length - 200)
     }
   }
 
@@ -66,6 +69,7 @@ export class LiveKitManager {
     const udpPort = config.udpPort ?? DEFAULT_LIVEKIT_UDP_PORT
     this.currentPort = port
     this.logs = []
+    this.stopping = false
 
     const userDataDir = app.getPath('userData')
     mkdirSync(userDataDir, { recursive: true })
@@ -88,14 +92,25 @@ export class LiveKitManager {
     ].join('\n')
 
     writeFileSync(configPath, yamlContent, 'utf-8')
+    logger.info('livekit', `Starting livekit-server.exe on ${config.bindIp}:${port} (TCP ${tcpPort}, UDP ${udpPort})`)
 
     let earlyExitError: string | null = null
+    let started = false
 
     const child = spawn(binaryPath, ['--config', configPath], {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']
     })
     this.proc = child
+
+    child.on('error', (err) => {
+      const msg = `LiveKit process error: ${err.message}`
+      this.pushLog(`[error] ${msg}`)
+      logger.error('livekit', msg, err)
+      if (!started) {
+        earlyExitError = msg
+      }
+    })
 
     child.stdout?.on('data', (chunk: Buffer) => {
       for (const line of chunk.toString('utf-8').split(/\r?\n/)) {
@@ -112,8 +127,11 @@ export class LiveKitManager {
       if (this.proc === child) {
         this.proc = null
       }
-      if (code && code !== 0) {
+      if (!started && !this.stopping) {
         earlyExitError = `LiveKit keluar dengan kode ${code}. Log terakhir: ${this.logs.slice(-4).join(' | ')}`
+      } else if (started && !this.stopping) {
+        logger.error('livekit', `LiveKit berhenti tak terduga (code=${code}, signal=${signal})`, this.logs.slice(-6))
+        config.onUnexpectedExit?.(code, signal)
       }
     })
 
@@ -128,6 +146,8 @@ export class LiveKitManager {
           signal: AbortSignal.timeout(800)
         })
         if (res.ok) {
+          started = true
+          logger.info('livekit', `LiveKit healthcheck OK on port ${port}`)
           return
         }
       } catch {
@@ -143,6 +163,7 @@ export class LiveKitManager {
   }
 
   async stop(): Promise<void> {
+    this.stopping = true
     const child = this.proc
     this.proc = null
     if (!child || child.exitCode !== null) return

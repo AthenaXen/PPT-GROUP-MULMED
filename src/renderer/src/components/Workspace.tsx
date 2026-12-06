@@ -1,10 +1,11 @@
-import React from 'react'
+import React, { useState } from 'react'
 import {
   Crown,
   Hand,
   Hash,
   MonitorPlay,
   QrCode,
+  ShieldCheck,
   Users,
   Volume2,
   Wifi
@@ -17,8 +18,10 @@ import { StatsOverlay } from './StatsOverlay'
 import { ChatAndQueuePanel } from './ChatAndQueuePanel'
 import { ScreenPickerModal } from './ScreenPickerModal'
 import { InviteModal } from './InviteModal'
+import { DiagnosticsModal } from './DiagnosticsModal'
 
 export const Workspace: React.FC = () => {
+  const [showDiagnostics, setShowDiagnostics] = useState(false)
   const session = useHubStore((s) => s.session)
   const wsConnected = useHubStore((s) => s.wsConnected)
   const channels = useHubStore((s) => s.channels)
@@ -62,6 +65,16 @@ export const Workspace: React.FC = () => {
               {mediaView.connectionState === 'connected' ? 'LAN Terhubung' : mediaView.connectionState}
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowDiagnostics(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-[#35373c] bg-[#2b2d31] px-2.5 py-1.5 text-xs font-semibold text-[#dbdee1] hover:bg-[#35373c] hover:text-white transition"
+            title="Diagnostik, Crash Log & Mode Grafis Aman"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+            <span className="hidden sm:inline">Log</span>
+          </button>
 
           <button
             type="button"
@@ -207,6 +220,7 @@ export const Workspace: React.FC = () => {
       {/* Modals */}
       {showScreenPicker && <ScreenPickerModal onClose={() => setShowScreenPicker(false)} />}
       {showInviteModal && <InviteModal onClose={() => setShowInviteModal(false)} />}
+      {showDiagnostics && <DiagnosticsModal onClose={() => setShowDiagnostics(false)} />}
     </div>
   )
 }

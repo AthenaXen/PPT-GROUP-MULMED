@@ -1,6 +1,7 @@
 import {
   AudioPresets,
   ConnectionState,
+  DisconnectReason,
   LocalAudioTrack,
   LocalVideoTrack,
   Participant,
@@ -40,6 +41,14 @@ export interface LiveKitViewSnapshot {
   remoteAudioTracks: Array<{ sid: string; source: Track.Source; track: RemoteAudioTrack }>
 }
 
+export interface LiveKitLifecycleHandlers {
+  onChange: (snapshot: LiveKitViewSnapshot) => void
+  onReconnecting?: () => void
+  onReconnected?: () => void
+  onDisconnected?: (reason?: DisconnectReason) => void
+  onMediaError?: (err: Error) => void
+}
+
 interface ByteCounter {
   bytes: number
   timestamp: number
@@ -50,21 +59,23 @@ export class LiveKitService {
   private localScreenStream: MediaStream | null = null
   private localScreenVideoTrack: LocalVideoTrack | null = null
   private localScreenAudioTrack: LocalAudioTrack | null = null
-  private onChangeCallback: ((snapshot: LiveKitViewSnapshot) => void) | null = null
+  private handlers: LiveKitLifecycleHandlers | null = null
   private prevBytes = new Map<string, ByteCounter>()
+  private stoppingScreen = false
 
   async connect(
     livekitUrl: string,
     token: string,
-    onChange: (snapshot: LiveKitViewSnapshot) => void
+    handlers: LiveKitLifecycleHandlers
   ): Promise<void> {
     await this.disconnect()
-    this.onChangeCallback = onChange
+    this.handlers = handlers
     this.prevBytes.clear()
 
     const room = new Room({
       adaptiveStream: false,
       dynacast: true,
+      stopLocalTrackOnUnpublish: true,
       videoCaptureDefaults: {
         resolution: VideoPresets.h720.resolution
       }
@@ -73,7 +84,11 @@ export class LiveKitService {
 
     const emit = (): void => {
       if (this.room === room) {
-        this.onChangeCallback?.(this.buildSnapshot(room))
+        try {
+          this.handlers?.onChange(this.buildSnapshot(room))
+        } catch (err) {
+          console.error('[livekit] emit snapshot error:', err)
+        }
       }
     }
 
@@ -88,9 +103,28 @@ export class LiveKitService {
       .on(RoomEvent.LocalTrackPublished, emit)
       .on(RoomEvent.LocalTrackUnpublished, emit)
       .on(RoomEvent.ActiveSpeakersChanged, emit)
+      .on(RoomEvent.Reconnecting, () => {
+        emit()
+        this.handlers?.onReconnecting?.()
+      })
+      .on(RoomEvent.Reconnected, () => {
+        emit()
+        this.handlers?.onReconnected?.()
+      })
+      .on(RoomEvent.Disconnected, (reason) => {
+        emit()
+        if (this.room === room) {
+          this.handlers?.onDisconnected?.(reason)
+        }
+      })
+      .on(RoomEvent.MediaDevicesError, (err) => {
+        this.handlers?.onMediaError?.(err)
+      })
 
     await room.connect(livekitUrl, token, {
-      autoSubscribe: true
+      autoSubscribe: true,
+      maxRetries: 5,
+      peerConnectionTimeout: 15_000
     })
 
     emit()
@@ -127,14 +161,35 @@ export class LiveKitService {
       includeSystemAudio: options.includeSystemAudio
     })
 
-    const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        width: { ideal: options.preset.width, max: options.preset.width },
-        height: { ideal: options.preset.height, max: options.preset.height },
-        frameRate: { ideal: options.preset.fps, max: options.preset.fps }
-      },
-      audio: options.includeSystemAudio
-    })
+    let stream: MediaStream
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: options.preset.width, max: options.preset.width },
+          height: { ideal: options.preset.height, max: options.preset.height },
+          frameRate: { ideal: options.preset.fps, max: options.preset.fps }
+        },
+        audio: options.includeSystemAudio
+      })
+    } catch (err) {
+      // Fallback: if Windows WASAPI loopback audio failed, retry video-only cleanly
+      if (options.includeSystemAudio) {
+        await window.nuggas.prepareScreenShare({
+          sourceId: options.sourceId,
+          includeSystemAudio: false
+        })
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: {
+            width: { ideal: options.preset.width, max: options.preset.width },
+            height: { ideal: options.preset.height, max: options.preset.height },
+            frameRate: { ideal: options.preset.fps, max: options.preset.fps }
+          },
+          audio: false
+        })
+      } else {
+        throw err
+      }
+    }
 
     const rawVideoTrack = stream.getVideoTracks()[0]
     if (!rawVideoTrack) {
@@ -142,7 +197,6 @@ export class LiveKitService {
       throw new Error('Gagal mendapatkan video track layar.')
     }
 
-    // Hint Chromium encoder: 'detail' keeps PPT text crisp; 'motion' keeps demos smooth
     try {
       rawVideoTrack.contentHint = options.preset.contentHint
     } catch {
@@ -155,84 +209,110 @@ export class LiveKitService {
     const localVideoTrack = new LocalVideoTrack(rawVideoTrack, undefined, false)
     this.localScreenVideoTrack = localVideoTrack
 
-    await this.room.localParticipant.publishTrack(localVideoTrack, {
-      name: 'screen',
-      source: Track.Source.ScreenShare,
-      videoEncoding: {
-        maxBitrate: options.preset.maxBitrate,
-        maxFramerate: options.preset.fps
-      },
-      simulcast: false,
-      degradationPreference:
-        options.preset.contentHint === 'detail' ? 'maintain-resolution' : 'maintain-framerate'
-    })
-
-    let hasSystemAudio = false
-    if (rawAudioTrack) {
-      const localAudioTrack = new LocalAudioTrack(rawAudioTrack, undefined, false)
-      this.localScreenAudioTrack = localAudioTrack
-      await this.room.localParticipant.publishTrack(localAudioTrack, {
-        name: 'screen_audio',
-        source: Track.Source.ScreenShareAudio,
-        dtx: false,
-        audioPreset: AudioPresets.musicHighQuality
+    try {
+      await this.room.localParticipant.publishTrack(localVideoTrack, {
+        name: 'screen',
+        source: Track.Source.ScreenShare,
+        videoEncoding: {
+          maxBitrate: options.preset.maxBitrate,
+          maxFramerate: options.preset.fps
+        },
+        simulcast: false,
+        degradationPreference:
+          options.preset.contentHint === 'detail' ? 'maintain-resolution' : 'maintain-framerate'
       })
-      hasSystemAudio = true
-    }
 
-    rawVideoTrack.addEventListener(
-      'ended',
-      () => {
-        void this.stopScreenShare().finally(() => {
-          options.onTrackEnded()
+      let hasSystemAudio = false
+      if (rawAudioTrack) {
+        const localAudioTrack = new LocalAudioTrack(rawAudioTrack, undefined, false)
+        this.localScreenAudioTrack = localAudioTrack
+        await this.room.localParticipant.publishTrack(localAudioTrack, {
+          name: 'screen_audio',
+          source: Track.Source.ScreenShareAudio,
+          dtx: false,
+          audioPreset: AudioPresets.musicHighQuality
         })
-      },
-      { once: true }
-    )
+        hasSystemAudio = true
+      }
 
-    this.emitNow()
-    return { hasSystemAudio }
+      rawVideoTrack.addEventListener(
+        'ended',
+        () => {
+          void this.stopScreenShare().finally(() => {
+            options.onTrackEnded()
+          })
+        },
+        { once: true }
+      )
+
+      this.emitNow()
+      return { hasSystemAudio }
+    } catch (err) {
+      await this.stopScreenShare()
+      throw err
+    }
   }
 
   async stopScreenShare(): Promise<void> {
-    const room = this.room
-    const videoTrack = this.localScreenVideoTrack
-    const audioTrack = this.localScreenAudioTrack
-    const stream = this.localScreenStream
+    if (this.stoppingScreen) return
+    this.stoppingScreen = true
+    try {
+      const room = this.room
+      const videoTrack = this.localScreenVideoTrack
+      const audioTrack = this.localScreenAudioTrack
+      const stream = this.localScreenStream
 
-    this.localScreenVideoTrack = null
-    this.localScreenAudioTrack = null
-    this.localScreenStream = null
+      this.localScreenVideoTrack = null
+      this.localScreenAudioTrack = null
+      this.localScreenStream = null
 
-    if (room && videoTrack) {
+      if (room && videoTrack) {
+        try {
+          await room.localParticipant.unpublishTrack(videoTrack, true)
+        } catch {
+          // ignore
+        }
+      }
+      if (room && audioTrack) {
+        try {
+          await room.localParticipant.unpublishTrack(audioTrack, true)
+        } catch {
+          // ignore
+        }
+      }
       try {
-        await room.localParticipant.unpublishTrack(videoTrack, true)
+        videoTrack?.stop()
       } catch {
         // ignore
       }
-    }
-    if (room && audioTrack) {
       try {
-        await room.localParticipant.unpublishTrack(audioTrack, true)
+        audioTrack?.stop()
       } catch {
         // ignore
       }
-    }
-    videoTrack?.stop()
-    audioTrack?.stop()
-    stream?.getTracks().forEach((t) => t.stop())
+      stream?.getTracks().forEach((t) => {
+        try {
+          t.stop()
+        } catch {
+          // ignore
+        }
+      })
 
-    this.emitNow()
+      this.emitNow()
+    } finally {
+      this.stoppingScreen = false
+    }
   }
 
   async disconnect(): Promise<void> {
     await this.stopScreenShare()
     const room = this.room
     this.room = null
-    this.onChangeCallback = null
+    this.handlers = null
     this.prevBytes.clear()
     if (room) {
       try {
+        room.removeAllListeners()
         await room.disconnect()
       } catch {
         // ignore
@@ -242,7 +322,11 @@ export class LiveKitService {
 
   private emitNow(): void {
     if (this.room) {
-      this.onChangeCallback?.(this.buildSnapshot(this.room))
+      try {
+        this.handlers?.onChange(this.buildSnapshot(this.room))
+      } catch (err) {
+        console.error('[livekit] emitNow error:', err)
+      }
     }
   }
 
@@ -431,7 +515,7 @@ export class LiveKitService {
 
   async collectStats(): Promise<WebRtcStatsSnapshot | null> {
     const room = this.room
-    if (!room) return null
+    if (!room || room.state !== ConnectionState.Connected) return null
 
     let rttMs: number | null = null
     let outboundScreen: VideoTrackStats | null = null
@@ -441,7 +525,6 @@ export class LiveKitService {
     let inboundAudioKbps: number | null = null
 
     try {
-      // Outbound screen
       if (this.localScreenVideoTrack) {
         const report = await this.localScreenVideoTrack.getRTCStatsReport()
         if (report) {
@@ -451,7 +534,6 @@ export class LiveKitService {
         }
       }
 
-      // Outbound camera
       const camPub = room.localParticipant.getTrackPublication(Track.Source.Camera)
       if (camPub?.track && !camPub.isMuted) {
         const report = await (camPub.track as LocalVideoTrack).getRTCStatsReport()
@@ -462,7 +544,6 @@ export class LiveKitService {
         }
       }
 
-      // Outbound audio (mic + screen audio)
       let outAudioSum = 0
       let hasOutAudio = false
       for (const pub of room.localParticipant.audioTrackPublications.values()) {
@@ -476,7 +557,6 @@ export class LiveKitService {
       }
       if (hasOutAudio) outboundAudioKbps = outAudioSum
 
-      // Inbound screen & audio
       let inAudioSum = 0
       let hasInAudio = false
       for (const remote of room.remoteParticipants.values()) {
