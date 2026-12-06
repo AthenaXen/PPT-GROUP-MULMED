@@ -1,31 +1,41 @@
-import { createWriteStream, existsSync, mkdirSync, rmSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { pipeline } from 'node:stream/promises'
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import { Readable } from 'node:stream'
 
 const DEFAULT_VERSION = '1.13.11'
-const rootDir = resolve(import.meta.dirname, '..')
+const scriptDir = dirname(fileURLToPath(import.meta.url))
+const rootDir = resolve(scriptDir, '..')
 const binDir = join(rootDir, 'resources', 'bin')
 const targetExe = join(binDir, 'livekit-server.exe')
 const force = process.argv.includes('--force')
 
+function githubHeaders() {
+  const headers = { 'User-Agent': 'nuggas-hub-setup' }
+  if (process.env.GITHUB_TOKEN) {
+    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`
+  }
+  return headers
+}
+
 async function getDownloadUrl() {
   try {
     const res = await fetch('https://api.github.com/repos/livekit/livekit/releases/latest', {
-      headers: { 'User-Agent': 'nuggas-hub-setup' }
+      headers: githubHeaders()
     })
     if (res.ok) {
       const data = await res.json()
-      const asset = (data.assets || []).find((a) =>
-        typeof a.name === 'string' && a.name.endsWith('windows_amd64.zip')
+      const asset = (data.assets || []).find(
+        (a) => typeof a.name === 'string' && a.name.endsWith('windows_amd64.zip')
       )
       if (asset?.browser_download_url) {
         return { version: data.tag_name || DEFAULT_VERSION, url: asset.browser_download_url }
       }
+    } else {
+      console.warn(`[setup:livekit] GitHub API HTTP ${res.status}, using default v${DEFAULT_VERSION}`)
     }
   } catch (err) {
-    console.warn('[setup:livekit] Gagal cek versi terbaru via GitHub API, pakai default:', err.message)
+    console.warn('[setup:livekit] GitHub API check failed, using default:', err.message)
   }
   return {
     version: `v${DEFAULT_VERSION}`,
@@ -33,12 +43,27 @@ async function getDownloadUrl() {
   }
 }
 
+function extractZip(zipPath, extractDir) {
+  mkdirSync(extractDir, { recursive: true })
+  // Windows 10/11 & Server 2022/2025 ship bsdtar (`tar.exe`) which extracts .zip reliably & fast
+  try {
+    execFileSync('tar', ['-xf', zipPath, '-C', extractDir], { stdio: 'inherit' })
+    return
+  } catch (tarErr) {
+    console.warn('[setup:livekit] tar extract failed, falling back to PowerShell Expand-Archive:', tarErr.message)
+  }
+
+  const psCmd = `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`
+  execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psCmd], {
+    stdio: 'inherit'
+  })
+}
+
 async function main() {
   mkdirSync(binDir, { recursive: true })
 
   if (existsSync(targetExe) && !force) {
-    console.log(`[setup:livekit] livekit-server.exe sudah ada di: ${targetExe}`)
-    console.log('[setup:livekit] Jalankan dengan --force jika ingin mengunduh ulang.')
+    console.log(`[setup:livekit] livekit-server.exe already exists at: ${targetExe}`)
     return
   }
 
@@ -46,50 +71,40 @@ async function main() {
   const zipPath = join(binDir, 'livekit-windows.zip')
   const extractDir = join(binDir, '_extract_tmp')
 
-  console.log(`[setup:livekit] Mengunduh LiveKit Server ${version} untuk Windows amd64...`)
+  console.log(`[setup:livekit] Downloading LiveKit Server ${version} (windows_amd64)...`)
   console.log(`[setup:livekit] URL: ${url}`)
 
-  const response = await fetch(url, { headers: { 'User-Agent': 'nuggas-hub-setup' } })
-  if (!response.ok || !response.body) {
-    throw new Error(`Download gagal: HTTP ${response.status} ${response.statusText}`)
+  const response = await fetch(url, {
+    headers: { 'User-Agent': 'nuggas-hub-setup' },
+    redirect: 'follow'
+  })
+  if (!response.ok) {
+    throw new Error(`Download failed: HTTP ${response.status} ${response.statusText}`)
   }
 
-  await pipeline(Readable.fromWeb(response.body), createWriteStream(zipPath))
-  console.log('[setup:livekit] Unduhan selesai, mengekstrak binary...')
+  const buf = Buffer.from(await response.arrayBuffer())
+  writeFileSync(zipPath, buf)
+  console.log(`[setup:livekit] Downloaded ${(buf.length / 1024 / 1024).toFixed(2)} MB, extracting...`)
 
   rmSync(extractDir, { recursive: true, force: true })
-  execFileSync(
-    'powershell',
-    [
-      '-NoProfile',
-      '-Command',
-      `Expand-Archive -Path "${zipPath}" -DestinationPath "${extractDir}" -Force`
-    ],
-    { stdio: 'inherit' }
-  )
+  extractZip(zipPath, extractDir)
 
   const extractedExe = join(extractDir, 'livekit-server.exe')
   if (!existsSync(extractedExe)) {
-    throw new Error(`livekit-server.exe tidak ditemukan setelah ekstrak di ${extractDir}`)
+    throw new Error(`livekit-server.exe not found after extracting to ${extractDir}`)
   }
 
-  execFileSync(
-    'powershell',
-    [
-      '-NoProfile',
-      '-Command',
-      `Move-Item -Path "${extractedExe}" -Destination "${targetExe}" -Force`
-    ],
-    { stdio: 'inherit' }
-  )
-
+  rmSync(targetExe, { force: true })
+  renameSync(extractedExe, targetExe)
   rmSync(zipPath, { force: true })
   rmSync(extractDir, { recursive: true, force: true })
 
-  console.log(`[setup:livekit] Sukses! Binary siap di: ${targetExe}`)
+  console.log(`[setup:livekit] Success! Binary ready at: ${targetExe}`)
 }
 
 main().catch((err) => {
-  console.error('[setup:livekit] Error:', err)
+  const msg = err instanceof Error ? err.stack || err.message : String(err)
+  console.error(`::error::setup:livekit failed: ${msg}`)
+  console.error('[setup:livekit] Error:', msg)
   process.exit(1)
 })
